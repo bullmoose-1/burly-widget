@@ -1,0 +1,7 @@
+{
+  "name": "Burly",
+  "icon": "pawprint.fill",
+  "color": "rgba(168, 98, 58, 1)",
+  "version": "1.0.0",
+  "description": "Burly 8-bit home-screen widget. Works in small and medium sizes and keeps full color in Clear and Tinted modes."
+}
