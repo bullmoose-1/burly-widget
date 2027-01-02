@@ -1,6 +1,7 @@
 // Burly widget for Scripting. Shared by widget.tsx and the in-app preview.
-// v12 (Jan 2, 2027): Buck's v12 art. Full-scene tiles with no bottom bar; only the battery and %
-// are drawn, top-right on small and medium. Scenes follow America/Phoenix time of day.
+// v14 (Jan 2, 2027): Buck's v14 art. Full-scene tiles with no bottom bar; only the battery and %
+// are drawn, centered at the top at 6x (25% smaller than v12) on small and medium.
+// Scenes follow America/Phoenix time of day in 30-minute slots, plus season and live Phoenix weather.
 // The % is weekly Grok usage used, from status.json.
 import { Image, ZStack, Widget, fetch, Text } from "scripting";
 
@@ -11,81 +12,157 @@ const SLOT_MS = 30 * 60 * 1000;
 // grokbot:// is the scheme used by Grok Bot links. Set to "" to disable tapping.
 const TAP_URL = "grokbot://";
 
-// Built from /workspace/creative/burly-pixel-32/v12/SCHEDULE.md.
-// Phoenix time slot -> tile filename, the same in v12-small/ and v12-medium/.
-// "13" covers 1:00-1:59 PM. "13:00" covers 1:00-1:29 PM; "13:30" covers 1:30-1:59 PM.
-// A half-hour entry wins over its hour entry. Padded hours ("01", "01:30") also work.
-// To add a scene, put its tiles in widget-assets/v12-small/ and v12-medium/, add a table entry,
-// and run publish_widget.py (it publishes every tile listed here). One entry per line.
-// A filename uses METER_COLORS below (default #241810). For a different color, write the entry as
-// "13:30": { file: "new-scene.png", meter: "#ffffff" }. Up to 48 half-hour slots are supported.
-type SlotEntry = string | { file: string; meter: "#241810" | "#ffffff" };
-const SCENE_SLOTS: Record<string, SlotEntry> = {
-  "0": "night-creek-night.png",
-  "1": "napping-night.png",
-  "2": "napping-night.png",
-  "3": "midnight-snack-night.png",
-  "4": "midnight-snack-night.png",
-  "5": "dawn-day.png",
-  "6": "dawn-day.png",
-  "7": "fishing-day.png",
-  "8": "sniffing-day.png",
-  "9": "standing-day.png",
-  "10": "mail-day.png",
-  "11": "eating-pear-day.png",
-  "12": "steak-day.png",
-  "13": "lounging-day.png",
-  "14": "lounging-day.png",
-  "15": "swimming-day.png",
-  "16": "swimming-day.png",
-  "17": "watermelon-day.png",
-  "18": "steak-day.png",
-  "19": "dusk-porch-day.png",
-  "20": "dusk-porch-day.png",
-  "21": "stargazing-night.png",
-  "22": "stargazing-night.png",
-  "23": "night-creek-night.png",
+// Built from /workspace/creative/burly-pixel-32/v14/PLAN.md ("Slugs").
+// Phoenix time floored to 30 minutes -> scene slug.
+const SLUGS: Record<string, string> = {
+  "0000": "night-creek", "0030": "meteor-watch", "0100": "napping", "0130": "ember-doze",
+  "0200": "moonlit-walk", "0230": "owl-listen", "0300": "midnight-snack", "0330": "lantern-cocoa",
+  "0400": "den-doorway", "0430": "cold-night-stretch", "0500": "dawn", "0530": "morning-stretch",
+  "0600": "coffee-lantern", "0630": "trail-map", "0700": "fishing", "0730": "grub-dig",
+  "0800": "sniffing", "0830": "roadrunner-chase", "0900": "standing", "0930": "carrying-stick",
+  "1000": "mail", "1030": "desert-lookout", "1100": "eating-pear", "1130": "creek-drink",
+  "1200": "steak", "1230": "pine-scratch", "1300": "lounging", "1330": "hammock-nap",
+  "1400": "berry-snack", "1430": "ridge-walk", "1500": "swimming", "1530": "monsoon-dance",
+  "1600": "monsoon-watch", "1630": "after-the-rain", "1700": "watermelon", "1730": "golden-hour-sit",
+  "1800": "sunset-watch", "1830": "sunset-creek", "1900": "dusk-porch", "1930": "firefly-evening",
+  "2000": "lantern-evening", "2030": "night-prowl", "2100": "stargazing", "2130": "star-sit",
+  "2200": "moonlit-drink", "2230": "standing-tall", "2300": "cabin-wind-down", "2330": "late-stretch",
 };
-// White meter ink on these scenes; near-black #241810 everywhere else (v12 SCHEDULE.md).
-const METER_COLORS: Record<string, string> = {
-  "dawn-day.png": "#241810",
-  "fishing-day.png": "#241810",
-  "sniffing-day.png": "#ffffff",
-  "standing-day.png": "#241810",
-  "mail-day.png": "#241810",
-  "eating-pear-day.png": "#241810",
-  "steak-day.png": "#ffffff",
-  "lounging-day.png": "#241810",
-  "swimming-day.png": "#241810",
-  "watermelon-day.png": "#241810",
-  "dusk-porch-day.png": "#ffffff",
-  "stargazing-night.png": "#ffffff",
-  "night-creek-night.png": "#ffffff",
-  "napping-night.png": "#ffffff",
-  "midnight-snack-night.png": "#ffffff",
-};
+
+// Tiles whose approved v14 meter is white; every other tile uses #241810.
+// Read from the meter ink in each approved file in v14/medium and v14/small.
+const WHITE_INK: Record<string, boolean> = {};
+for (const name of [
+  "A-big-medium-0000-night-creek-summer-clear", "A-big-medium-0000-night-creek-summer-cloudy", "A-big-medium-0000-night-creek-summer-rain",
+  "A-big-medium-0000-night-creek-winter-clear", "A-big-medium-0000-night-creek-winter-cloudy", "A-big-medium-0000-night-creek-winter-rain",
+  "A-big-medium-0030-meteor-watch-summer-clear", "A-big-medium-0030-meteor-watch-summer-cloudy", "A-big-medium-0030-meteor-watch-summer-rain",
+  "A-big-medium-0030-meteor-watch-winter-clear", "A-big-medium-0030-meteor-watch-winter-cloudy", "A-big-medium-0030-meteor-watch-winter-rain",
+  "A-big-medium-0100-napping-summer-clear", "A-big-medium-0100-napping-summer-cloudy", "A-big-medium-0100-napping-summer-rain",
+  "A-big-medium-0100-napping-winter-clear", "A-big-medium-0100-napping-winter-cloudy", "A-big-medium-0100-napping-winter-rain",
+  "A-big-medium-0130-ember-doze-summer-clear", "A-big-medium-0130-ember-doze-summer-cloudy", "A-big-medium-0130-ember-doze-summer-rain",
+  "A-big-medium-0130-ember-doze-winter-clear", "A-big-medium-0130-ember-doze-winter-cloudy", "A-big-medium-0130-ember-doze-winter-rain",
+  "A-big-medium-0200-moonlit-walk-summer-clear", "A-big-medium-0200-moonlit-walk-summer-cloudy", "A-big-medium-0200-moonlit-walk-summer-rain",
+  "A-big-medium-0200-moonlit-walk-winter-clear", "A-big-medium-0200-moonlit-walk-winter-cloudy", "A-big-medium-0200-moonlit-walk-winter-rain",
+  "A-big-medium-0230-owl-listen-summer-clear", "A-big-medium-0230-owl-listen-summer-cloudy", "A-big-medium-0230-owl-listen-summer-rain",
+  "A-big-medium-0230-owl-listen-winter-clear", "A-big-medium-0230-owl-listen-winter-cloudy", "A-big-medium-0230-owl-listen-winter-rain",
+  "A-big-medium-0300-midnight-snack-summer-clear", "A-big-medium-0300-midnight-snack-summer-cloudy", "A-big-medium-0300-midnight-snack-summer-rain",
+  "A-big-medium-0300-midnight-snack-winter-clear", "A-big-medium-0300-midnight-snack-winter-cloudy", "A-big-medium-0300-midnight-snack-winter-rain",
+  "A-big-medium-0330-lantern-cocoa-summer-clear", "A-big-medium-0330-lantern-cocoa-summer-cloudy", "A-big-medium-0330-lantern-cocoa-summer-rain",
+  "A-big-medium-0330-lantern-cocoa-winter-clear", "A-big-medium-0330-lantern-cocoa-winter-cloudy", "A-big-medium-0330-lantern-cocoa-winter-rain",
+  "A-big-medium-0400-den-doorway-summer-clear", "A-big-medium-0400-den-doorway-summer-cloudy", "A-big-medium-0400-den-doorway-summer-rain",
+  "A-big-medium-0400-den-doorway-winter-clear", "A-big-medium-0400-den-doorway-winter-cloudy", "A-big-medium-0400-den-doorway-winter-rain",
+  "A-big-medium-0430-cold-night-stretch-summer-clear", "A-big-medium-0430-cold-night-stretch-summer-cloudy", "A-big-medium-0430-cold-night-stretch-summer-rain",
+  "A-big-medium-0430-cold-night-stretch-winter-clear", "A-big-medium-0430-cold-night-stretch-winter-cloudy", "A-big-medium-0430-cold-night-stretch-winter-rain",
+  "A-big-medium-0500-dawn-summer-clear", "A-big-medium-0500-dawn-summer-rain", "A-big-medium-0500-dawn-winter-clear",
+  "A-big-medium-0500-dawn-winter-cloudy", "A-big-medium-0500-dawn-winter-rain", "A-big-medium-0530-morning-stretch-winter-clear",
+  "A-big-medium-0530-morning-stretch-winter-cloudy", "A-big-medium-0530-morning-stretch-winter-rain", "A-big-medium-0600-coffee-lantern-winter-clear",
+  "A-big-medium-0600-coffee-lantern-winter-cloudy", "A-big-medium-0600-coffee-lantern-winter-rain", "A-big-medium-0630-trail-map-winter-clear",
+  "A-big-medium-0630-trail-map-winter-cloudy", "A-big-medium-0630-trail-map-winter-rain", "A-big-medium-0700-fishing-winter-clear",
+  "A-big-medium-0700-fishing-winter-rain", "A-big-medium-0730-grub-dig-winter-clear", "A-big-medium-0730-grub-dig-winter-rain",
+  "A-big-medium-0800-sniffing-summer-clear", "A-big-medium-0800-sniffing-summer-cloudy", "A-big-medium-0800-sniffing-summer-rain",
+  "A-big-medium-0800-sniffing-winter-clear", "A-big-medium-0800-sniffing-winter-cloudy", "A-big-medium-0800-sniffing-winter-rain",
+  "A-big-medium-1200-steak-summer-clear", "A-big-medium-1200-steak-summer-cloudy", "A-big-medium-1200-steak-summer-rain",
+  "A-big-medium-1200-steak-winter-clear", "A-big-medium-1200-steak-winter-cloudy", "A-big-medium-1200-steak-winter-rain",
+  "A-big-medium-1300-lounging-summer-cloudy", "A-big-medium-1300-lounging-winter-cloudy", "A-big-medium-1530-monsoon-dance-summer-rain",
+  "A-big-medium-1530-monsoon-dance-winter-rain", "A-big-medium-1600-monsoon-watch-summer-rain", "A-big-medium-1600-monsoon-watch-winter-rain",
+  "A-big-medium-1800-sunset-watch-winter-clear", "A-big-medium-1800-sunset-watch-winter-cloudy", "A-big-medium-1800-sunset-watch-winter-rain",
+  "A-big-medium-1830-sunset-creek-winter-clear", "A-big-medium-1830-sunset-creek-winter-cloudy", "A-big-medium-1830-sunset-creek-winter-rain",
+  "A-big-medium-1900-dusk-porch-winter-clear", "A-big-medium-1900-dusk-porch-winter-cloudy", "A-big-medium-1900-dusk-porch-winter-rain",
+  "A-big-medium-1930-firefly-evening-summer-clear", "A-big-medium-1930-firefly-evening-summer-cloudy", "A-big-medium-1930-firefly-evening-summer-rain",
+  "A-big-medium-1930-firefly-evening-winter-clear", "A-big-medium-1930-firefly-evening-winter-cloudy", "A-big-medium-1930-firefly-evening-winter-rain",
+  "A-big-medium-2000-lantern-evening-summer-clear", "A-big-medium-2000-lantern-evening-summer-cloudy", "A-big-medium-2000-lantern-evening-summer-rain",
+  "A-big-medium-2000-lantern-evening-winter-clear", "A-big-medium-2000-lantern-evening-winter-cloudy", "A-big-medium-2000-lantern-evening-winter-rain",
+  "A-big-medium-2030-night-prowl-summer-clear", "A-big-medium-2030-night-prowl-summer-cloudy", "A-big-medium-2030-night-prowl-summer-rain",
+  "A-big-medium-2030-night-prowl-winter-clear", "A-big-medium-2030-night-prowl-winter-cloudy", "A-big-medium-2030-night-prowl-winter-rain",
+  "A-big-medium-2100-stargazing-summer-clear", "A-big-medium-2100-stargazing-summer-cloudy", "A-big-medium-2100-stargazing-summer-rain",
+  "A-big-medium-2100-stargazing-winter-clear", "A-big-medium-2100-stargazing-winter-cloudy", "A-big-medium-2100-stargazing-winter-rain",
+  "A-big-medium-2130-star-sit-summer-clear", "A-big-medium-2130-star-sit-summer-cloudy", "A-big-medium-2130-star-sit-summer-rain",
+  "A-big-medium-2130-star-sit-winter-clear", "A-big-medium-2130-star-sit-winter-cloudy", "A-big-medium-2130-star-sit-winter-rain",
+  "A-big-medium-2200-moonlit-drink-summer-clear", "A-big-medium-2200-moonlit-drink-summer-cloudy", "A-big-medium-2200-moonlit-drink-summer-rain",
+  "A-big-medium-2200-moonlit-drink-winter-clear", "A-big-medium-2200-moonlit-drink-winter-cloudy", "A-big-medium-2200-moonlit-drink-winter-rain",
+  "A-big-medium-2230-standing-tall-summer-clear", "A-big-medium-2230-standing-tall-summer-cloudy", "A-big-medium-2230-standing-tall-summer-rain",
+  "A-big-medium-2230-standing-tall-winter-clear", "A-big-medium-2230-standing-tall-winter-cloudy", "A-big-medium-2230-standing-tall-winter-rain",
+  "A-big-medium-2300-cabin-wind-down-summer-clear", "A-big-medium-2300-cabin-wind-down-summer-cloudy", "A-big-medium-2300-cabin-wind-down-summer-rain",
+  "A-big-medium-2300-cabin-wind-down-winter-clear", "A-big-medium-2300-cabin-wind-down-winter-cloudy", "A-big-medium-2300-cabin-wind-down-winter-rain",
+  "A-big-medium-2330-late-stretch-summer-clear", "A-big-medium-2330-late-stretch-summer-cloudy", "A-big-medium-2330-late-stretch-summer-rain",
+  "A-big-medium-2330-late-stretch-winter-clear", "A-big-medium-2330-late-stretch-winter-cloudy", "A-big-medium-2330-late-stretch-winter-rain",
+  "A-big-small-0000-night-creek-summer-clear", "A-big-small-0000-night-creek-summer-cloudy", "A-big-small-0000-night-creek-summer-rain",
+  "A-big-small-0000-night-creek-winter-clear", "A-big-small-0000-night-creek-winter-cloudy", "A-big-small-0000-night-creek-winter-rain",
+  "A-big-small-0030-meteor-watch-summer-clear", "A-big-small-0030-meteor-watch-summer-cloudy", "A-big-small-0030-meteor-watch-summer-rain",
+  "A-big-small-0030-meteor-watch-winter-clear", "A-big-small-0030-meteor-watch-winter-cloudy", "A-big-small-0030-meteor-watch-winter-rain",
+  "A-big-small-0100-napping-summer-clear", "A-big-small-0100-napping-summer-cloudy", "A-big-small-0100-napping-summer-rain",
+  "A-big-small-0100-napping-winter-clear", "A-big-small-0100-napping-winter-cloudy", "A-big-small-0100-napping-winter-rain",
+  "A-big-small-0130-ember-doze-summer-clear", "A-big-small-0130-ember-doze-summer-cloudy", "A-big-small-0130-ember-doze-summer-rain",
+  "A-big-small-0130-ember-doze-winter-clear", "A-big-small-0130-ember-doze-winter-cloudy", "A-big-small-0130-ember-doze-winter-rain",
+  "A-big-small-0200-moonlit-walk-summer-clear", "A-big-small-0200-moonlit-walk-summer-cloudy", "A-big-small-0200-moonlit-walk-summer-rain",
+  "A-big-small-0200-moonlit-walk-winter-clear", "A-big-small-0200-moonlit-walk-winter-cloudy", "A-big-small-0200-moonlit-walk-winter-rain",
+  "A-big-small-0230-owl-listen-summer-clear", "A-big-small-0230-owl-listen-summer-cloudy", "A-big-small-0230-owl-listen-summer-rain",
+  "A-big-small-0230-owl-listen-winter-clear", "A-big-small-0230-owl-listen-winter-cloudy", "A-big-small-0230-owl-listen-winter-rain",
+  "A-big-small-0300-midnight-snack-summer-clear", "A-big-small-0300-midnight-snack-summer-cloudy", "A-big-small-0300-midnight-snack-summer-rain",
+  "A-big-small-0300-midnight-snack-winter-clear", "A-big-small-0300-midnight-snack-winter-cloudy", "A-big-small-0300-midnight-snack-winter-rain",
+  "A-big-small-0330-lantern-cocoa-summer-clear", "A-big-small-0330-lantern-cocoa-summer-cloudy", "A-big-small-0330-lantern-cocoa-summer-rain",
+  "A-big-small-0330-lantern-cocoa-winter-clear", "A-big-small-0330-lantern-cocoa-winter-cloudy", "A-big-small-0330-lantern-cocoa-winter-rain",
+  "A-big-small-0400-den-doorway-summer-clear", "A-big-small-0400-den-doorway-summer-cloudy", "A-big-small-0400-den-doorway-summer-rain",
+  "A-big-small-0400-den-doorway-winter-clear", "A-big-small-0400-den-doorway-winter-cloudy", "A-big-small-0400-den-doorway-winter-rain",
+  "A-big-small-0430-cold-night-stretch-summer-clear", "A-big-small-0430-cold-night-stretch-summer-cloudy", "A-big-small-0430-cold-night-stretch-summer-rain",
+  "A-big-small-0430-cold-night-stretch-winter-clear", "A-big-small-0430-cold-night-stretch-winter-cloudy", "A-big-small-0430-cold-night-stretch-winter-rain",
+  "A-big-small-0500-dawn-summer-clear", "A-big-small-0500-dawn-summer-rain", "A-big-small-0500-dawn-winter-clear",
+  "A-big-small-0500-dawn-winter-cloudy", "A-big-small-0500-dawn-winter-rain", "A-big-small-0530-morning-stretch-winter-clear",
+  "A-big-small-0530-morning-stretch-winter-cloudy", "A-big-small-0530-morning-stretch-winter-rain", "A-big-small-0600-coffee-lantern-summer-cloudy",
+  "A-big-small-0600-coffee-lantern-winter-clear", "A-big-small-0600-coffee-lantern-winter-cloudy", "A-big-small-0600-coffee-lantern-winter-rain",
+  "A-big-small-0630-trail-map-winter-clear", "A-big-small-0630-trail-map-winter-cloudy", "A-big-small-0630-trail-map-winter-rain",
+  "A-big-small-0700-fishing-winter-clear", "A-big-small-0700-fishing-winter-rain", "A-big-small-0730-grub-dig-winter-clear",
+  "A-big-small-0730-grub-dig-winter-rain", "A-big-small-0800-sniffing-summer-clear", "A-big-small-0800-sniffing-summer-cloudy",
+  "A-big-small-0800-sniffing-summer-rain", "A-big-small-0800-sniffing-winter-clear", "A-big-small-0800-sniffing-winter-cloudy",
+  "A-big-small-0800-sniffing-winter-rain", "A-big-small-1200-steak-summer-clear", "A-big-small-1200-steak-summer-cloudy",
+  "A-big-small-1200-steak-summer-rain", "A-big-small-1200-steak-winter-clear", "A-big-small-1200-steak-winter-cloudy",
+  "A-big-small-1200-steak-winter-rain", "A-big-small-1530-monsoon-dance-summer-rain", "A-big-small-1530-monsoon-dance-winter-rain",
+  "A-big-small-1600-monsoon-watch-summer-rain", "A-big-small-1600-monsoon-watch-winter-rain", "A-big-small-1800-sunset-watch-winter-clear",
+  "A-big-small-1800-sunset-watch-winter-cloudy", "A-big-small-1800-sunset-watch-winter-rain", "A-big-small-1830-sunset-creek-winter-clear",
+  "A-big-small-1830-sunset-creek-winter-cloudy", "A-big-small-1830-sunset-creek-winter-rain", "A-big-small-1900-dusk-porch-winter-clear",
+  "A-big-small-1900-dusk-porch-winter-cloudy", "A-big-small-1900-dusk-porch-winter-rain", "A-big-small-1930-firefly-evening-summer-clear",
+  "A-big-small-1930-firefly-evening-summer-cloudy", "A-big-small-1930-firefly-evening-summer-rain", "A-big-small-1930-firefly-evening-winter-clear",
+  "A-big-small-1930-firefly-evening-winter-cloudy", "A-big-small-1930-firefly-evening-winter-rain", "A-big-small-2000-lantern-evening-summer-clear",
+  "A-big-small-2000-lantern-evening-summer-cloudy", "A-big-small-2000-lantern-evening-summer-rain", "A-big-small-2000-lantern-evening-winter-clear",
+  "A-big-small-2000-lantern-evening-winter-cloudy", "A-big-small-2000-lantern-evening-winter-rain", "A-big-small-2030-night-prowl-summer-clear",
+  "A-big-small-2030-night-prowl-summer-cloudy", "A-big-small-2030-night-prowl-summer-rain", "A-big-small-2030-night-prowl-winter-clear",
+  "A-big-small-2030-night-prowl-winter-cloudy", "A-big-small-2030-night-prowl-winter-rain", "A-big-small-2100-stargazing-summer-clear",
+  "A-big-small-2100-stargazing-summer-cloudy", "A-big-small-2100-stargazing-summer-rain", "A-big-small-2100-stargazing-winter-clear",
+  "A-big-small-2100-stargazing-winter-cloudy", "A-big-small-2100-stargazing-winter-rain", "A-big-small-2130-star-sit-summer-clear",
+  "A-big-small-2130-star-sit-summer-cloudy", "A-big-small-2130-star-sit-summer-rain", "A-big-small-2130-star-sit-winter-clear",
+  "A-big-small-2130-star-sit-winter-cloudy", "A-big-small-2130-star-sit-winter-rain", "A-big-small-2200-moonlit-drink-summer-clear",
+  "A-big-small-2200-moonlit-drink-summer-cloudy", "A-big-small-2200-moonlit-drink-summer-rain", "A-big-small-2200-moonlit-drink-winter-clear",
+  "A-big-small-2200-moonlit-drink-winter-cloudy", "A-big-small-2200-moonlit-drink-winter-rain", "A-big-small-2230-standing-tall-summer-clear",
+  "A-big-small-2230-standing-tall-summer-cloudy", "A-big-small-2230-standing-tall-summer-rain", "A-big-small-2230-standing-tall-winter-clear",
+  "A-big-small-2230-standing-tall-winter-cloudy", "A-big-small-2230-standing-tall-winter-rain", "A-big-small-2300-cabin-wind-down-summer-clear",
+  "A-big-small-2300-cabin-wind-down-summer-cloudy", "A-big-small-2300-cabin-wind-down-summer-rain", "A-big-small-2300-cabin-wind-down-winter-clear",
+  "A-big-small-2300-cabin-wind-down-winter-cloudy", "A-big-small-2300-cabin-wind-down-winter-rain", "A-big-small-2330-late-stretch-summer-clear",
+  "A-big-small-2330-late-stretch-summer-cloudy", "A-big-small-2330-late-stretch-summer-rain", "A-big-small-2330-late-stretch-winter-clear",
+  "A-big-small-2330-late-stretch-winter-cloudy", "A-big-small-2330-late-stretch-winter-rain",
+]) WHITE_INK[name] = true;
 
 type MeterPos = { x0: number; x1: number; tx: number };
 type Layout = {
   width: number; height: number; unit: number;
   folder: string;
+  size: "small" | "medium";
   // Battery fill box, inclusive, in meter pixels. y is 5-9 on every size.
   fill: { one: MeterPos; two: MeterPos; three: MeterPos };
 };
 
-// Positions from /workspace/creative/burly-pixel-32/v11/README.md.
-// Small and medium: native pixels, 8 output pixels each.
+// v14 meter: Buck's medium meter (native pixels on a 127-wide canvas, see bar_layout in v10 build_v10.py),
+// drawn at 6 output pixels per meter pixel and placed by the crop (67,4)-(122,10) centered at the top,
+// top edge at y 32. Small uses the exact same meter. Positions depend on the digit count.
+const METER_FILL = { one: { x0: 74, x1: 105, tx: 112 }, two: { x0: 68, x1: 99, tx: 106 }, three: { x0: 62, x1: 93, tx: 100 } };
 const SMALL: Layout = {
-  width: 472, height: 472, unit: 8, folder: "v12-small",
-  fill: { one: { x0: 16, x1: 37, tx: 44 }, two: { x0: 10, x1: 31, tx: 38 }, three: { x0: 4, x1: 25, tx: 32 } },
+  width: 472, height: 472, unit: 6, folder: "v14-small", size: "small", fill: METER_FILL,
 };
 const MEDIUM: Layout = {
-  width: 1016, height: 472, unit: 8, folder: "v12-medium",
-  fill: { one: { x0: 74, x1: 105, tx: 112 }, two: { x0: 68, x1: 99, tx: 106 }, three: { x0: 62, x1: 93, tx: 100 } },
+  width: 1016, height: 472, unit: 6, folder: "v14-medium", size: "medium", fill: METER_FILL,
 };
 // Square: output pixels / 12. iPhone has no square family besides small, so this is for previews only.
 const SQUARE: Layout = {
-  width: 1080, height: 1080, unit: 12, folder: "v11-square",
+  width: 1080, height: 1080, unit: 12, folder: "v11-square", size: "medium",
   fill: { one: { x0: 23, x1: 50, tx: 57 }, two: { x0: 20, x1: 47, tx: 54 }, three: { x0: 17, x1: 44, tx: 51 } },
 };
 
@@ -211,21 +288,92 @@ function cachePath(name: string): string {
   return DIR + "/" + (name === "status.json" ? name : "v11-" + name);
 }
 
-function slotEntry(date: Date): SlotEntry {
-  // Phoenix local hour and minute, independent of the phone's own time zone.
-  const local = new Date(date.getTime() - PHOENIX_OFFSET_MS);
-  const hour = local.getUTCHours();
-  const h = String(hour);
-  const padded = hour < 10 ? "0" + h : h;
-  const half = local.getUTCMinutes() >= 30 ? ":30" : ":00";
-  const entry = SCENE_SLOTS[h + half] || SCENE_SLOTS[padded + half] || SCENE_SLOTS[h] || SCENE_SLOTS[padded];
-  if (!entry) throw new Error("no scene for Phoenix hour " + h);
-  return entry;
+function pad2(n: number): string {
+  return n < 10 ? "0" + n : String(n);
 }
 
-function sceneFor(date: Date): string {
-  const entry = slotEntry(date);
-  return typeof entry === "string" ? entry : entry.file;
+function phoenixLocal(date: Date): Date {
+  return new Date(date.getTime() - PHOENIX_OFFSET_MS);
+}
+
+// Phoenix date as YYYY-MM-DD.
+function phoenixDateKey(date: Date): string {
+  const l = phoenixLocal(date);
+  return l.getUTCFullYear() + "-" + pad2(l.getUTCMonth() + 1) + "-" + pad2(l.getUTCDate());
+}
+
+// Phoenix time floored to 30 minutes, as HHMM.
+function slotFor(date: Date): string {
+  const l = phoenixLocal(date);
+  return pad2(l.getUTCHours()) + (l.getUTCMinutes() >= 30 ? "30" : "00");
+}
+
+// Local sunrise in minutes after midnight, NOAA sunrise equation, Phoenix 33.45 N, 112.07 W.
+// Used when Open-Meteo cannot be reached. Agrees with Open-Meteo within about 2 minutes.
+function localSunriseMinutes(date: Date): number {
+  const l = phoenixLocal(date);
+  const dayNumber = Math.floor(Date.UTC(l.getUTCFullYear(), l.getUTCMonth(), l.getUTCDate()) / 86400000);
+  const rad = Math.PI / 180;
+  const n = dayNumber - Date.UTC(2000, 0, 1) / 86400000 + 0.5 + 7 / 24;
+  const g = ((357.5291 + 0.98560028 * n) % 360) * rad;
+  const q = (280.459 + 0.98564736 * n) % 360;
+  const L = ((q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) % 360) * rad;
+  const e = (23.439 - 0.00000036 * n) * rad;
+  const dec = Math.asin(Math.sin(e) * Math.sin(L));
+  let eqt = q - Math.atan2(Math.cos(e) * Math.sin(L), Math.cos(L)) / rad;
+  eqt = ((eqt + 540) % 360) - 180;
+  const lat = 33.45 * rad;
+  const cosH = (Math.sin(-0.833 * rad) - Math.sin(lat) * Math.sin(dec)) / (Math.cos(lat) * Math.cos(dec));
+  const H = Math.acos(Math.max(-1, Math.min(1, cosH))) / rad;
+  return 720 - 4 * -112.07 - 4 * eqt - 4 * H - 7 * 60;
+}
+
+// WMO weather code -> clear | cloudy | rain.
+function weatherFromCode(code: any): "clear" | "cloudy" | "rain" {
+  if (typeof code !== "number") return "clear";
+  if (code === 2 || code === 3 || code === 45 || code === 48) return "cloudy";
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code === 95 || code === 96 || code === 99) return "rain";
+  return "clear";
+}
+
+const WEATHER_URL = "https://api.open-meteo.com/v1/forecast?latitude=33.45&longitude=-112.07&current=weather_code&daily=sunrise&timezone=America%2FPhoenix&forecast_days=1";
+
+// Live Phoenix weather and today's sunrise from Open-Meteo (free, no key).
+// Weather falls back to clear, and sunrise to the local calculation, if the fetch fails.
+async function loadSky(date: Date): Promise<{ weather: "clear" | "cloudy" | "rain"; sunrise: number }> {
+  const today = phoenixDateKey(date);
+  try {
+    const response = await fetch(WEATHER_URL, { timeout: 10 });
+    if (response.status && response.status !== 200) throw new Error("HTTP " + response.status);
+    const data = await response.data();
+    const parsed = JSON.parse(data.toRawString() as string);
+    const weather = weatherFromCode(parsed && parsed.current ? parsed.current.weather_code : undefined);
+    let sunrise: number | null = null;
+    const daily = parsed && parsed.daily;
+    if (daily && Array.isArray(daily.time) && Array.isArray(daily.sunrise)) {
+      const i = daily.time.indexOf(today);
+      const s = i >= 0 ? daily.sunrise[i] : null;
+      if (typeof s === "string" && s.length >= 16 && s.slice(0, 10) === today) {
+        sunrise = parseInt(s.slice(11, 13), 10) * 60 + parseInt(s.slice(14, 16), 10);
+        if (isNaN(sunrise)) sunrise = null;
+      }
+    }
+    if (sunrise == null) sunrise = localSunriseMinutes(date);
+    return { weather, sunrise };
+  } catch (e) {
+    return { weather: "clear", sunrise: localSunriseMinutes(date) };
+  }
+}
+
+// file = v14/{size}/A-big-{size}-{HHMM}-{slug}-{season}-{weather}.png
+async function sceneFor(date: Date, size: "small" | "medium"): Promise<{ file: string; white: boolean }> {
+  const slot = slotFor(date);
+  const slug = SLUGS[slot];
+  if (!slug) throw new Error("no scene for Phoenix slot " + slot);
+  const sky = await loadSky(date);
+  const season = sky.sunrise < 6 * 60 + 20 ? "summer" : "winter";
+  const stem = "A-big-" + size + "-" + slot + "-" + slug + "-" + season + "-" + sky.weather;
+  return { file: stem + ".png", white: WHITE_INK[stem] === true };
 }
 
 // Next hour or half-hour boundary, strictly after now.
@@ -315,27 +463,31 @@ function vline(b: Bitmap, x: number, y0: number, y1: number, u: number, c: RGB):
   for (let y = y0; y <= y1; y++) cell(b, x, y, u, c);
 }
 
-// Battery outline, terminal, fill and percentage, matching Buck's v11 meter drawing.
-function drawMeter(b: Bitmap, energy: number | null, layout: Layout, scene: string, meter?: string): void {
+// One 6x6 meter pixel at meter-pixel coordinates (mx, my), relative to the v14 crop origin (67, 4).
+function meterCell(b: Bitmap, left: number, mx: number, my: number, c: RGB): void {
+  rect(b, left + (mx - 67) * 6, 32 + (my - 4) * 6, 6, 6, c);
+}
+
+// Battery outline, terminal, fill and percentage, same shapes as v12, at 6x and centered at the top.
+function drawMeter(b: Bitmap, energy: number | null, layout: Layout, white: boolean): void {
   if (energy == null) return;
   const pct = Math.round(Math.max(0, Math.min(1, energy)) * 100);
   const text = String(pct) + "%";
   const pos = text.length <= 2 ? layout.fill.one : text.length === 3 ? layout.fill.two : layout.fill.three;
-  const ink = (meter || METER_COLORS[scene]) === "#ffffff" ? INK_WHITE : INK_DARK;
-  const u = layout.unit;
+  const ink = white ? INK_WHITE : INK_DARK;
+  const left = Math.floor((layout.width - 56 * 6) / 2);
   const x0 = pos.x0, x1 = pos.x1, y0 = 5, y1 = 9;
+  const put = (mx: number, my: number, c: RGB) => meterCell(b, left, mx, my, c);
 
-  hline(b, x0 - 1, x1 + 1, y0 - 1, u, ink);
-  hline(b, x0 - 1, x1 + 1, y1 + 1, u, ink);
-  vline(b, x0 - 1, y0, y1, u, ink);
-  vline(b, x1 + 1, y0, y1, u, ink);
-  vline(b, x1 + 2, y0 + 1, y1 - 1, u, ink);
+  for (let x = x0 - 1; x <= x1 + 1; x++) { put(x, y0 - 1, ink); put(x, y1 + 1, ink); }
+  for (let y = y0; y <= y1; y++) { put(x0 - 1, y, ink); put(x1 + 1, y, ink); }
+  for (let y = y0 + 1; y <= y1 - 1; y++) put(x1 + 2, y, ink);
 
   const filled = Math.round((x1 - x0 + 1) * pct / 100);
   if (filled > 0) {
     for (let x = x0; x < x0 + filled; x++) {
-      for (let y = y0; y < y1; y++) cell(b, x, y, u, RED);
-      cell(b, x, y1, u, REDD);
+      for (let y = y0; y < y1; y++) put(x, y, RED);
+      put(x, y1, REDD);
     }
   }
 
@@ -344,7 +496,7 @@ function drawMeter(b: Bitmap, energy: number | null, layout: Layout, scene: stri
     for (let y = 0; y < glyph.length; y++) {
       const row = glyph[y];
       for (let x = 0; x < row.length; x++) {
-        if (row[x] === "#") cell(b, pos.tx + i * 6 + x, 4 + y, u, ink);
+        if (row[x] === "#") put(pos.tx + i * 6 + x, 4 + y, ink);
       }
     }
   }
@@ -545,8 +697,8 @@ function layoutFor(family: string): Layout {
 export async function presentBurly(): Promise<void> {
   const now = new Date();
   const layout = layoutFor(Widget.family);
-  const entry = slotEntry(now);
-  const scene = sceneFor(now);
+  const picked = await sceneFor(now, layout.size);
+  const scene = picked.file;
   const status = await loadStatus();
   let energy = energyOf(status);
   const energyCache = cachePath("energy.txt");
@@ -568,7 +720,7 @@ export async function presentBurly(): Promise<void> {
   let content;
   if (tile) {
     const bitmap = readBitmap(tile, layout);
-    drawMeter(bitmap, energy, layout, scene, typeof entry === "string" ? undefined : entry.meter);
+    drawMeter(bitmap, energy, layout, picked.white);
     content = (
       <Image
         image={toImage(bitmap)}
@@ -608,7 +760,7 @@ export async function presentBurly(): Promise<void> {
       {content}
     </ZStack>
   );
-  // Ask iOS to reload at the next hour or half hour, when the scene or usage may have changed.
+  // Ask iOS to reload at the next hour or half hour, when the scene, weather or usage may have changed.
   Widget.present(view, {
     policy: "after",
     date: nextSlotBoundary(now),
