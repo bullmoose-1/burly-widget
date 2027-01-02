@@ -1,22 +1,69 @@
 // Burly widget for Scripting. Shared by widget.tsx and the in-app preview.
-// v11 (Jan 1, 2027): Buck's v11 art. Full-scene tiles with no bottom bar; only the battery and %
-// are drawn, top-right on small and medium, centered on the square. 11 scenes rotate every 15
-// minutes by America/Phoenix wall-clock time. The % is weekly Grok usage used, from status.json.
+// v12 (Jan 2, 2027): Buck's v12 art. Full-scene tiles with no bottom bar; only the battery and %
+// are drawn, top-right on small and medium. Scenes follow America/Phoenix time of day.
+// The % is weekly Grok usage used, from status.json.
 import { Image, ZStack, Widget, fetch, Text } from "scripting";
 
 const BASE = "https://raw.githubusercontent.com/bullmoose-1/burly-widget/main/";
-const TZ = "America/Phoenix";
-const SLOT_MS = 15 * 60 * 1000;
+// America/Phoenix is UTC-7 all year.
+const PHOENIX_OFFSET_MS = 7 * 60 * 60 * 1000;
+const SLOT_MS = 30 * 60 * 1000;
 // grokbot:// is the scheme used by Grok Bot links. Set to "" to disable tapping.
 const TAP_URL = "grokbot://";
 
-// Rotation order. Each scene holds one 15-minute slot; the cycle is 11 slots (2 h 45 min).
-const SCENES = [
-  "standing", "fishing", "sniffing", "steak", "mail", "swimming",
-  "eating-pear", "lounging", "watermelon", "napping", "stargazing",
-];
-// White meter ink on these scenes; near-black #241810 everywhere else (v11 README).
-const WHITE_INK_SCENES = ["sniffing", "steak", "napping", "stargazing"];
+// Built from /workspace/creative/burly-pixel-32/v12/SCHEDULE.md.
+// Phoenix time slot -> tile filename, the same in v12-small/ and v12-medium/.
+// "13" covers 1:00-1:59 PM. "13:00" covers 1:00-1:29 PM; "13:30" covers 1:30-1:59 PM.
+// A half-hour entry wins over its hour entry. Padded hours ("01", "01:30") also work.
+// To add a scene, put its tiles in widget-assets/v12-small/ and v12-medium/, add a table entry,
+// and run publish_widget.py (it publishes every tile listed here). One entry per line.
+// A filename uses METER_COLORS below (default #241810). For a different color, write the entry as
+// "13:30": { file: "new-scene.png", meter: "#ffffff" }. Up to 48 half-hour slots are supported.
+type SlotEntry = string | { file: string; meter: "#241810" | "#ffffff" };
+const SCENE_SLOTS: Record<string, SlotEntry> = {
+  "0": "night-creek-night.png",
+  "1": "napping-night.png",
+  "2": "napping-night.png",
+  "3": "midnight-snack-night.png",
+  "4": "midnight-snack-night.png",
+  "5": "dawn-day.png",
+  "6": "dawn-day.png",
+  "7": "fishing-day.png",
+  "8": "sniffing-day.png",
+  "9": "standing-day.png",
+  "10": "mail-day.png",
+  "11": "eating-pear-day.png",
+  "12": "steak-day.png",
+  "13": "lounging-day.png",
+  "14": "lounging-day.png",
+  "15": "swimming-day.png",
+  "16": "swimming-day.png",
+  "17": "watermelon-day.png",
+  "18": "steak-day.png",
+  "19": "dusk-porch-day.png",
+  "20": "dusk-porch-day.png",
+  "21": "stargazing-night.png",
+  "22": "stargazing-night.png",
+  "23": "night-creek-night.png",
+};
+// White meter ink on these scenes; near-black #241810 everywhere else (v12 SCHEDULE.md).
+const METER_COLORS: Record<string, string> = {
+  "dawn-day.png": "#241810",
+  "fishing-day.png": "#241810",
+  "sniffing-day.png": "#ffffff",
+  "standing-day.png": "#241810",
+  "mail-day.png": "#241810",
+  "eating-pear-day.png": "#241810",
+  "steak-day.png": "#ffffff",
+  "lounging-day.png": "#241810",
+  "swimming-day.png": "#241810",
+  "watermelon-day.png": "#241810",
+  "dusk-porch-day.png": "#ffffff",
+  "stargazing-night.png": "#ffffff",
+  "night-creek-night.png": "#ffffff",
+  "napping-night.png": "#ffffff",
+  "midnight-snack-night.png": "#ffffff",
+};
 
 type MeterPos = { x0: number; x1: number; tx: number };
 type Layout = {
@@ -29,11 +76,11 @@ type Layout = {
 // Positions from /workspace/creative/burly-pixel-32/v11/README.md.
 // Small and medium: native pixels, 8 output pixels each.
 const SMALL: Layout = {
-  width: 472, height: 472, unit: 8, folder: "v11-small",
+  width: 472, height: 472, unit: 8, folder: "v12-small",
   fill: { one: { x0: 16, x1: 37, tx: 44 }, two: { x0: 10, x1: 31, tx: 38 }, three: { x0: 4, x1: 25, tx: 32 } },
 };
 const MEDIUM: Layout = {
-  width: 1016, height: 472, unit: 8, folder: "v11-medium",
+  width: 1016, height: 472, unit: 8, folder: "v12-medium",
   fill: { one: { x0: 74, x1: 105, tx: 112 }, two: { x0: 68, x1: 99, tx: 106 }, three: { x0: 62, x1: 93, tx: 100 } },
 };
 // Square: output pixels / 12. iPhone has no square family besides small, so this is for previews only.
@@ -164,17 +211,24 @@ function cachePath(name: string): string {
   return DIR + "/" + (name === "status.json" ? name : "v11-" + name);
 }
 
-// Count of 15-minute slots. Phoenix is UTC-7 with no daylight saving, so slot edges land on
-// :00, :15, :30 and :45 Phoenix time, and the cycle carries on across midnight without a jump.
-function slotOf(date: Date): number {
-  return Math.floor(date.getTime() / SLOT_MS);
+function slotEntry(date: Date): SlotEntry {
+  // Phoenix local hour and minute, independent of the phone's own time zone.
+  const local = new Date(date.getTime() - PHOENIX_OFFSET_MS);
+  const hour = local.getUTCHours();
+  const h = String(hour);
+  const padded = hour < 10 ? "0" + h : h;
+  const half = local.getUTCMinutes() >= 30 ? ":30" : ":00";
+  const entry = SCENE_SLOTS[h + half] || SCENE_SLOTS[padded + half] || SCENE_SLOTS[h] || SCENE_SLOTS[padded];
+  if (!entry) throw new Error("no scene for Phoenix hour " + h);
+  return entry;
 }
 
 function sceneFor(date: Date): string {
-  return SCENES[slotOf(date) % SCENES.length];
+  const entry = slotEntry(date);
+  return typeof entry === "string" ? entry : entry.file;
 }
 
-// Next quarter-hour boundary, strictly after now.
+// Next hour or half-hour boundary, strictly after now.
 function nextSlotBoundary(date: Date): Date {
   const t = date.getTime();
   return new Date(Math.floor(t / SLOT_MS) * SLOT_MS + SLOT_MS);
@@ -262,12 +316,12 @@ function vline(b: Bitmap, x: number, y0: number, y1: number, u: number, c: RGB):
 }
 
 // Battery outline, terminal, fill and percentage, matching Buck's v11 meter drawing.
-function drawMeter(b: Bitmap, energy: number | null, layout: Layout, scene: string): void {
+function drawMeter(b: Bitmap, energy: number | null, layout: Layout, scene: string, meter?: string): void {
   if (energy == null) return;
   const pct = Math.round(Math.max(0, Math.min(1, energy)) * 100);
   const text = String(pct) + "%";
   const pos = text.length <= 2 ? layout.fill.one : text.length === 3 ? layout.fill.two : layout.fill.three;
-  const ink = WHITE_INK_SCENES.indexOf(scene) !== -1 ? INK_WHITE : INK_DARK;
+  const ink = (meter || METER_COLORS[scene]) === "#ffffff" ? INK_WHITE : INK_DARK;
   const u = layout.unit;
   const x0 = pos.x0, x1 = pos.x1, y0 = 5, y1 = 9;
 
@@ -491,6 +545,7 @@ function layoutFor(family: string): Layout {
 export async function presentBurly(): Promise<void> {
   const now = new Date();
   const layout = layoutFor(Widget.family);
+  const entry = slotEntry(now);
   const scene = sceneFor(now);
   const status = await loadStatus();
   let energy = energyOf(status);
@@ -504,7 +559,7 @@ export async function presentBurly(): Promise<void> {
     fm.writeAsStringSync(energyCache, String(energy));
   }
 
-  const tile = await loadTile(layout.folder, scene + ".png");
+  const tile = await loadTile(layout.folder, scene);
   const size = Widget.displaySize;
   const frame = size && size.width > 0 && size.height > 0
     ? { width: size.width, height: size.height }
@@ -513,7 +568,7 @@ export async function presentBurly(): Promise<void> {
   let content;
   if (tile) {
     const bitmap = readBitmap(tile, layout);
-    drawMeter(bitmap, energy, layout, scene);
+    drawMeter(bitmap, energy, layout, scene, typeof entry === "string" ? undefined : entry.meter);
     content = (
       <Image
         image={toImage(bitmap)}
@@ -553,7 +608,7 @@ export async function presentBurly(): Promise<void> {
       {content}
     </ZStack>
   );
-  // Ask iOS to reload at the next quarter hour so the scene changes on the slot boundary.
+  // Ask iOS to reload at the next hour or half hour, when the scene or usage may have changed.
   Widget.present(view, {
     policy: "after",
     date: nextSlotBoundary(now),
