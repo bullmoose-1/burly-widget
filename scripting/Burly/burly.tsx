@@ -1,30 +1,52 @@
 // Burly widget for Scripting. Shared by widget.tsx and the in-app preview.
-// Port of burly-widget.js (Scriptable): same tiles, time buckets, energy drawing, and caching.
+// v11 (Jan 1, 2027): Buck's v11 art. Full-scene tiles with no bottom bar; only the battery and %
+// are drawn, top-right on small and medium, centered on the square. 11 scenes rotate every 15
+// minutes by America/Phoenix wall-clock time. The % is weekly Grok usage used, from status.json.
 import { Image, ZStack, Widget, fetch, Text } from "scripting";
 
 const BASE = "https://raw.githubusercontent.com/bullmoose-1/burly-widget/main/";
 const TZ = "America/Phoenix";
-const SCALE = 8;
-const FRESH_MS = 3 * 60 * 60 * 1000;
-const REFRESH_MIN = 15;
+const SLOT_MS = 15 * 60 * 1000;
 // grokbot:// is the scheme used by Grok Bot links. Set to "" to disable tapping.
 const TAP_URL = "grokbot://";
 
-const ACTS = ["napping", "sorting-mail", "working", "eating"];
-const DEFAULT_ACT: Record<string, string> = {
-  morning: "sorting-mail",
-  midday: "working",
-  sunset: "eating",
-  night: "napping",
+// Rotation order. Each scene holds one 15-minute slot; the cycle is 11 slots (2 h 45 min).
+const SCENES = [
+  "standing", "fishing", "sniffing", "steak", "mail", "swimming",
+  "eating-pear", "lounging", "watermelon", "napping", "stargazing",
+];
+// White meter ink on these scenes; near-black #241810 everywhere else (v11 README).
+const WHITE_INK_SCENES = ["sniffing", "steak", "napping", "stargazing"];
+
+type MeterPos = { x0: number; x1: number; tx: number };
+type Layout = {
+  width: number; height: number; unit: number;
+  folder: string;
+  // Battery fill box, inclusive, in meter pixels. y is 5-9 on every size.
+  fill: { one: MeterPos; two: MeterPos; three: MeterPos };
 };
 
-type Layout = { width: number; height: number; x: number; y: number; w: number; h: number; textX: number; textY: number };
-// Inner energy meters on the native art grid. Space is reserved for "100%".
-const MEDIUM: Layout = { width: 127, height: 59, x: 80, y: 50, w: 16, h: 6, textX: 100, textY: 48 };
-const SMALL: Layout = { width: 59, height: 59, x: 12, y: 51, w: 17, h: 5, textX: 32, textY: 50 };
+// Positions from /workspace/creative/burly-pixel-32/v11/README.md.
+// Small and medium: native pixels, 8 output pixels each.
+const SMALL: Layout = {
+  width: 472, height: 472, unit: 8, folder: "v11-small",
+  fill: { one: { x0: 16, x1: 37, tx: 44 }, two: { x0: 10, x1: 31, tx: 38 }, three: { x0: 4, x1: 25, tx: 32 } },
+};
+const MEDIUM: Layout = {
+  width: 1016, height: 472, unit: 8, folder: "v11-medium",
+  fill: { one: { x0: 74, x1: 105, tx: 112 }, two: { x0: 68, x1: 99, tx: 106 }, three: { x0: 62, x1: 93, tx: 100 } },
+};
+// Square: output pixels / 12. iPhone has no square family besides small, so this is for previews only.
+const SQUARE: Layout = {
+  width: 1080, height: 1080, unit: 12, folder: "v11-square",
+  fill: { one: { x0: 23, x1: 50, tx: 57 }, two: { x0: 20, x1: 47, tx: 54 }, three: { x0: 17, x1: 44, tx: 51 } },
+};
+
 type RGB = [number, number, number];
 const RED: RGB = [0xd8, 0x5b, 0x48];
 const REDD: RGB = [0xa8, 0x3e, 0x35];
+const INK_DARK: RGB = [0x24, 0x18, 0x10];
+const INK_WHITE: RGB = [0xff, 0xff, 0xff];
 const CREAM: RGB = [0xf7, 0xe6, 0xbf];
 
 // Pixeloid Sans 9, thresholded to native pixels to avoid anti-aliasing.
@@ -131,31 +153,31 @@ const PERCENT_GLYPHS: Record<string, string[]> = {
 };
 
 
+
+
 // Widgets can read the shared App Group directory; they cannot read the normal Documents directory.
 const fm = FileManager;
 const DIR = fm.appGroupDocumentsDirectory + "/burly-widget";
 if (!fm.existsSync(DIR)) fm.createDirectorySync(DIR, true);
 
 function cachePath(name: string): string {
-  return DIR + "/" + (name === "status.json" ? name : "v9-" + name);
+  return DIR + "/" + (name === "status.json" ? name : "v11-" + name);
 }
 
-function phoenixHour(date: Date): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: TZ,
-    hour: "numeric",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const hour = parts.find((p) => p.type === "hour");
-  return parseInt(hour!.value, 10) % 24;
+// Count of 15-minute slots. Phoenix is UTC-7 with no daylight saving, so slot edges land on
+// :00, :15, :30 and :45 Phoenix time, and the cycle carries on across midnight without a jump.
+function slotOf(date: Date): number {
+  return Math.floor(date.getTime() / SLOT_MS);
 }
 
-function timeBucket(date: Date): string {
-  const h = phoenixHour(date);
-  if (h >= 5 && h <= 10) return "morning";
-  if (h >= 11 && h <= 16) return "midday";
-  if (h >= 17 && h <= 19) return "sunset";
-  return "night";
+function sceneFor(date: Date): string {
+  return SCENES[slotOf(date) % SCENES.length];
+}
+
+// Next quarter-hour boundary, strictly after now.
+function nextSlotBoundary(date: Date): Date {
+  const t = date.getTime();
+  return new Date(Math.floor(t / SLOT_MS) * SLOT_MS + SLOT_MS);
 }
 
 async function download(path: string): Promise<Data> {
@@ -207,14 +229,6 @@ async function loadTile(folder: string, name: string): Promise<UIImage | null> {
   }
 }
 
-function chooseActivity(status: any, bucket: string, nowMs: number): string {
-  if (status && ACTS.indexOf(status.activity) !== -1 && status.updated) {
-    const t = Date.parse(status.updated);
-    if (!isNaN(t) && Math.abs(nowMs - t) < FRESH_MS) return status.activity;
-  }
-  return DEFAULT_ACT[bucket];
-}
-
 function energyOf(status: any): number | null {
   if (!status || typeof status.energy !== "number" || isNaN(status.energy)) return null;
   return Math.max(0, Math.min(1, status.energy));
@@ -234,36 +248,49 @@ function rect(b: Bitmap, x: number, y: number, w: number, h: number, c: RGB): vo
   }
 }
 
-function drawEnergy(b: Bitmap, energy: number | null, layout: Layout): void {
+// One meter pixel.
+function cell(b: Bitmap, mx: number, my: number, u: number, c: RGB): void {
+  rect(b, mx * u, my * u, u, u, c);
+}
+
+function hline(b: Bitmap, x0: number, x1: number, y: number, u: number, c: RGB): void {
+  for (let x = x0; x <= x1; x++) cell(b, x, y, u, c);
+}
+
+function vline(b: Bitmap, x: number, y0: number, y1: number, u: number, c: RGB): void {
+  for (let y = y0; y <= y1; y++) cell(b, x, y, u, c);
+}
+
+// Battery outline, terminal, fill and percentage, matching Buck's v11 meter drawing.
+function drawMeter(b: Bitmap, energy: number | null, layout: Layout, scene: string): void {
   if (energy == null) return;
   const pct = Math.round(Math.max(0, Math.min(1, energy)) * 100);
-  const fill = Math.round(layout.w * pct / 100);
-  const s = SCALE;
-  if (fill > 0) {
-    rect(b, layout.x * s, layout.y * s, fill * s, (layout.h - 1) * s, RED);
-    rect(b, layout.x * s, (layout.y + layout.h - 1) * s, fill * s, s, REDD);
+  const text = String(pct) + "%";
+  const pos = text.length <= 2 ? layout.fill.one : text.length === 3 ? layout.fill.two : layout.fill.three;
+  const ink = WHITE_INK_SCENES.indexOf(scene) !== -1 ? INK_WHITE : INK_DARK;
+  const u = layout.unit;
+  const x0 = pos.x0, x1 = pos.x1, y0 = 5, y1 = 9;
+
+  hline(b, x0 - 1, x1 + 1, y0 - 1, u, ink);
+  hline(b, x0 - 1, x1 + 1, y1 + 1, u, ink);
+  vline(b, x0 - 1, y0, y1, u, ink);
+  vline(b, x1 + 1, y0, y1, u, ink);
+  vline(b, x1 + 2, y0 + 1, y1 - 1, u, ink);
+
+  const filled = Math.round((x1 - x0 + 1) * pct / 100);
+  if (filled > 0) {
+    for (let x = x0; x < x0 + filled; x++) {
+      for (let y = y0; y < y1; y++) cell(b, x, y, u, RED);
+      cell(b, x, y1, u, REDD);
+    }
   }
 
-  const text = String(pct) + "%";
   for (let i = 0; i < text.length; i++) {
     const glyph = PERCENT_GLYPHS[text[i]];
     for (let y = 0; y < glyph.length; y++) {
       const row = glyph[y];
-      let x = 0;
-      while (x < row.length) {
-        if (row[x] !== "#") {
-          x++;
-          continue;
-        }
-        const start = x;
-        while (x < row.length && row[x] === "#") x++;
-        rect(b,
-          (layout.textX + i * 6 + start) * s,
-          (layout.textY + y) * s,
-          (x - start) * s,
-          s,
-          CREAM
-        );
+      for (let x = 0; x < row.length; x++) {
+        if (row[x] === "#") cell(b, pos.tx + i * 6 + x, 4 + y, u, ink);
       }
     }
   }
@@ -435,8 +462,8 @@ function readBitmap(tile: UIImage, layout: Layout): Bitmap {
   const px = tile.getPixelData();
   if (!px) throw new Error("could not read tile pixels");
   const bytes = bytesOf(px.data);
-  const width = layout.width * SCALE;
-  const height = layout.height * SCALE;
+  const width = layout.width;
+  const height = layout.height;
   if (px.width === width && px.height === height) {
     return { width, height, bytes };
   }
@@ -457,10 +484,14 @@ function readBitmap(tile: UIImage, layout: Layout): Bitmap {
   return { width, height, bytes: out };
 }
 
+function layoutFor(family: string): Layout {
+  return family === "systemSmall" ? SMALL : MEDIUM;
+}
+
 export async function presentBurly(): Promise<void> {
   const now = new Date();
-  const small = Widget.family === "systemSmall";
-  const bucket = timeBucket(now);
+  const layout = layoutFor(Widget.family);
+  const scene = sceneFor(now);
   const status = await loadStatus();
   let energy = energyOf(status);
   const energyCache = cachePath("energy.txt");
@@ -473,9 +504,7 @@ export async function presentBurly(): Promise<void> {
     fm.writeAsStringSync(energyCache, String(energy));
   }
 
-  const activity = chooseActivity(status, bucket, now.getTime());
-  const name = bucket + "-" + activity + ".png";
-  const tile = await loadTile(small ? "tiles-small" : "tiles", name);
+  const tile = await loadTile(layout.folder, scene + ".png");
   const size = Widget.displaySize;
   const frame = size && size.width > 0 && size.height > 0
     ? { width: size.width, height: size.height }
@@ -483,9 +512,8 @@ export async function presentBurly(): Promise<void> {
 
   let content;
   if (tile) {
-    const layout = small ? SMALL : MEDIUM;
     const bitmap = readBitmap(tile, layout);
-    drawEnergy(bitmap, energy, layout);
+    drawMeter(bitmap, energy, layout, scene);
     content = (
       <Image
         image={toImage(bitmap)}
@@ -525,8 +553,9 @@ export async function presentBurly(): Promise<void> {
       {content}
     </ZStack>
   );
+  // Ask iOS to reload at the next quarter hour so the scene changes on the slot boundary.
   Widget.present(view, {
     policy: "after",
-    date: new Date(now.getTime() + REFRESH_MIN * 60 * 1000),
+    date: nextSlotBoundary(now),
   });
 }
